@@ -330,4 +330,462 @@
                     err.innerText = "ชื่อผู้ใช้ หรือ รหัสผ่าน ไม่ถูกต้อง";
                     err.classList.remove('hidden');
                 }
-     
+            } catch (error) {
+                alert("เชื่อมต่อไม่ได้: " + error.message);
+            } finally {
+                showLoader(false);
+            }
+        }
+
+        function logout() {
+            if(confirm('ต้องการออกจากระบบ?')) {
+                sessionStorage.removeItem('ft_user');
+                location.reload();
+            }
+        }
+
+        async function loadApp() {
+            document.getElementById('loginPage').classList.add('hidden');
+            document.getElementById('appPage').classList.remove('hidden');
+            
+            document.getElementById('navName').innerText = currentUser.name;
+            document.getElementById('navRole').innerText = currentUser.role;
+            document.getElementById('navTeam').innerText = currentUser.team || 'Central';
+
+            const role = currentUser.role;
+            const controlPanel = document.getElementById('controlPanel');
+            const adminPanel = document.getElementById('adminPanel');
+            const taskArea = document.getElementById('taskArea');
+            const badge = document.getElementById('viewFilterBadge');
+            const assignBadge = document.getElementById('assignTeamBadge');
+
+            // Setup View Permissions
+            if (role === 'Staff') {
+                controlPanel.classList.add('hidden');
+                taskArea.classList.remove('lg:col-span-8');
+                taskArea.classList.add('lg:col-span-12');
+                badge.innerText = "งานของฉัน";
+            } else {
+                // Admin, Manager, Supervisor
+                controlPanel.classList.remove('hidden');
+                taskArea.classList.remove('lg:col-span-12');
+                taskArea.classList.add('lg:col-span-8');
+                
+                // Admin & Manager see User Management
+                if(role === 'Admin' || role === 'Manager') {
+                    adminPanel.classList.remove('hidden');
+                    badge.innerText = "งานทั้งหมด (ทุกทีม)";
+                    assignBadge.innerText = "มอบหมาย: ทุกทีม";
+                } else if (role === 'Supervisor') {
+                    adminPanel.classList.add('hidden');
+                    badge.innerText = `งานทีม: ${currentUser.team}`;
+                    assignBadge.innerText = `มอบหมาย: ${currentUser.team} เท่านั้น`;
+                }
+            }
+
+            if(users.length === 0) await sync();
+            render();
+        }
+
+        // --- PASSWORD MANAGEMENT ---
+        function openChangePasswordModal(targetUsername = null) {
+            const modal = document.getElementById('passwordModal');
+            const title = document.getElementById('pwdModalTitle');
+            const targetInput = document.getElementById('pwdTargetUser');
+            const oldPwdField = document.getElementById('oldPwdField');
+            const newPwdInput = document.getElementById('newPwd');
+
+            newPwdInput.value = '';
+            document.getElementById('oldPwd').value = '';
+
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+
+            if (targetUsername) {
+                title.innerText = `รีเซ็ตรหัสผ่านให้: ${targetUsername}`;
+                targetInput.value = targetUsername;
+                oldPwdField.classList.add('hidden'); 
+                document.getElementById('oldPwd').removeAttribute('required');
+            } else {
+                title.innerText = "เปลี่ยนรหัสผ่านส่วนตัว";
+                targetInput.value = currentUser.username;
+                oldPwdField.classList.remove('hidden');
+                document.getElementById('oldPwd').setAttribute('required', 'true');
+            }
+        }
+
+        function closePasswordModal() {
+            document.getElementById('passwordModal').classList.add('hidden');
+            document.getElementById('passwordModal').classList.remove('flex');
+        }
+
+        async function submitPasswordChange(e) {
+            e.preventDefault();
+            const targetUsername = document.getElementById('pwdTargetUser').value;
+            const oldPwd = document.getElementById('oldPwd').value;
+            const newPwd = document.getElementById('newPwd').value;
+            if(newPwd.length < 4) return alert('รหัสผ่านต้องยาวอย่างน้อย 4 ตัวอักษร');
+
+            const targetUser = users.find(u => String(u.username) === targetUsername);
+            if(!targetUser) return alert('ไม่พบผู้ใช้งาน');
+
+            // Manager cannot change Admin password
+            if (currentUser.role === 'Manager' && targetUser.role === 'Admin') {
+                return alert('Manager ไม่สามารถแก้ไขข้อมูลของ Admin ได้');
+            }
+
+            if (targetUsername === currentUser.username) {
+                if(String(targetUser.password) !== oldPwd) return alert('รหัสผ่านเดิมไม่ถูกต้อง');
+            }
+
+            targetUser.password = newPwd;
+            if(targetUsername === currentUser.username) {
+                currentUser.password = newPwd;
+                sessionStorage.setItem('ft_user', JSON.stringify(currentUser));
+            }
+            closePasswordModal();
+            await saveToCloud();
+            alert('เปลี่ยนรหัสผ่านสำเร็จ!');
+        }
+
+        // --- USER MANAGEMENT ---
+        function openEditUserModal(username) {
+            const user = users.find(u => String(u.username) === username);
+            if (!user) return;
+            
+            // Manager Guard
+            if (currentUser.role === 'Manager' && user.role === 'Admin') {
+                return alert('Manager ไม่สามารถแก้ไขข้อมูลของ Admin ได้');
+            }
+
+            document.getElementById('editOriginalUsername').value = user.username;
+            document.getElementById('editUsername').value = user.username;
+            document.getElementById('editName').value = user.name;
+            document.getElementById('editRole').value = user.role;
+            document.getElementById('editTeam').value = user.team || 'Central';
+
+            const modal = document.getElementById('editUserModal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeEditUserModal() {
+            const modal = document.getElementById('editUserModal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        async function submitEditUser(e) {
+            e.preventDefault();
+            const originalUsername = document.getElementById('editOriginalUsername').value;
+            const newUsername = document.getElementById('editUsername').value.trim();
+            const newName = document.getElementById('editName').value.trim();
+            const newRole = document.getElementById('editRole').value;
+            const newTeam = document.getElementById('editTeam').value;
+
+            if (!newUsername || !newName) return alert('กรุณากรอกข้อมูลให้ครบถ้วน');
+            if (newUsername !== originalUsername && users.some(u => String(u.username) === newUsername)) {
+                return alert('Username นี้มีผู้ใช้งานแล้ว');
+            }
+
+            const userIndex = users.findIndex(u => String(u.username) === originalUsername);
+            if (userIndex === -1) return;
+
+            // Update User
+            users[userIndex].username = newUsername;
+            users[userIndex].name = newName;
+            users[userIndex].role = newRole;
+            users[userIndex].team = newTeam;
+
+            // Update Tasks Link
+            if (newUsername !== originalUsername) {
+                tasks.forEach(t => {
+                    if (t.assigneeUser === originalUsername) { t.assigneeUser = newUsername; t.assignee = newName; }
+                    if (t.createdBy === originalUsername) { t.createdBy = newUsername; }
+                });
+            }
+
+            closeEditUserModal();
+            await saveToCloud();
+            alert('บันทึกข้อมูลสำเร็จ');
+        }
+
+        function deleteUser(username) {
+            if (username === 'admin') return alert('ไม่สามารถลบ User หลัก (admin) ได้');
+            if (username === currentUser.username) return alert('ไม่สามารถลบตัวเองได้');
+
+            const targetUser = users.find(u => u.username === username);
+            if (currentUser.role === 'Manager' && targetUser.role === 'Admin') {
+                return alert('Manager ไม่สามารถลบ Admin ได้');
+            }
+
+            if (confirm(`ยืนยันการลบผู้ใช้ "${username}" ?`)) {
+                users = users.filter(u => String(u.username) !== username);
+                saveToCloud();
+            }
+        }
+
+        function addUser(e) {
+            e.preventDefault();
+            const u = document.getElementById('newU').value.trim();
+            if(!u) return;
+            if(users.some(x => String(x.username) === u)) return alert('Username นี้มีอยู่แล้ว');
+
+            users.push({
+                username: u,
+                password: document.getElementById('newP').value.trim(),
+                name: document.getElementById('newN').value.trim(),
+                role: document.getElementById('newR').value,
+                team: document.getElementById('newT').value
+            });
+            
+            document.getElementById('newU').value = '';
+            document.getElementById('newP').value = '';
+            document.getElementById('newN').value = '';
+            saveToCloud();
+        }
+
+        // --- CORE ---
+        async function sync(silent = false) {
+            if (!silent) showLoader(true, 'อัปเดตข้อมูล...');
+            try {
+                const res = await fetch(API_URL);
+                const data = await res.json();
+                if (data.users) users = data.users;
+                if (data.tasks) tasks = data.tasks;
+                if (!silent) render();
+            } catch (e) {
+                console.error(e);
+                if (!silent) alert("โหลดข้อมูลผิดพลาด");
+            } finally {
+                if (!silent) showLoader(false);
+            }
+        }
+
+        async function saveToCloud() {
+            if (!API_URL) return alert("❌ ไม่สามารถบันทึกได้ เพราะยังไม่ได้ใส่ลิงก์ API");
+            showLoader(true, 'กำลังบันทึก...');
+            try {
+                await fetch(API_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({ users, tasks })
+                });
+            } catch (e) {
+                alert("บันทึกไม่สำเร็จ: " + e.message);
+            } finally {
+                showLoader(false);
+                render();
+            }
+        }
+
+        // --- TASK OPS ---
+        function addTask(e) {
+            e.preventDefault();
+            const assigneeUsername = document.getElementById('taskAssignee').value;
+            const assigneeObj = users.find(u => String(u.username) === assigneeUsername);
+
+            tasks.unshift({
+                id: Date.now(),
+                createdBy: currentUser.username, 
+                assignee: assigneeObj ? assigneeObj.name : 'Unknown',
+                assigneeUser: assigneeUsername, 
+                detail: document.getElementById('taskDetail').value,
+                due: document.getElementById('taskDue').value,
+                priority: document.getElementById('taskPriority').value,
+                status: 'Todo',
+                note: ''
+            });
+
+            document.getElementById('taskDetail').value = '';
+            saveToCloud();
+        }
+
+        function updateStatus(id, val) {
+            const t = tasks.find(x => x.id == id);
+            if(t && t.status !== val) { t.status = val; saveToCloud(); }
+        }
+
+        function updateNote(id, val) {
+            const t = tasks.find(x => x.id == id);
+            if(t && t.note !== val) { t.note = val; saveToCloud(); }
+        }
+
+        function delTask(id) {
+            if(confirm('ลบงานนี้ถาวร?')) { tasks = tasks.filter(x => x.id != id); saveToCloud(); }
+        }
+
+        // --- RENDER ---
+        function render() {
+            // 1. Render Assignee Dropdown (Filtered by Team for Supervisor)
+            const sel = document.getElementById('taskAssignee');
+            if(sel) {
+                let eligibleUsers = users;
+                if (currentUser.role === 'Supervisor') {
+                    // Supervisor sees only their team members
+                    eligibleUsers = users.filter(u => u.team === currentUser.team);
+                }
+                
+                sel.innerHTML = eligibleUsers.map(u => `<option value="${u.username}">${u.name} (${u.role} - ${u.team||'C'})</option>`).join('');
+            }
+
+            // 2. Render User List (Admin/Manager Panel)
+            const uList = document.getElementById('userList');
+            if(uList) {
+                uList.innerHTML = users.map(u => {
+                    const isAdmin = u.role === 'Admin';
+                    const isMgr = currentUser.role === 'Manager';
+                    const canTouch = !(isMgr && isAdmin) && u.username !== 'admin' && u.username !== currentUser.username;
+
+                    return `
+                    <div class="flex justify-between items-center text-xs p-2 bg-gray-50 rounded border hover:bg-white transition group">
+                        <div>
+                            <span class="font-bold text-gray-800">${u.name}</span> 
+                            <span class="text-gray-400 mx-1">|</span> 
+                            <span class="text-indigo-600 font-bold">${u.role}</span>
+                            <span class="text-gray-400 mx-1">|</span> 
+                            <span class="bg-gray-200 text-gray-600 px-1 rounded">${u.team || '-'}</span>
+                        </div>
+                        <div class="flex gap-1">
+                            ${canTouch ? `
+                                <button onclick="openChangePasswordModal('${u.username}')" class="text-gray-400 hover:text-yellow-500 px-1"><i class="fas fa-key"></i></button>
+                                <button onclick="openEditUserModal('${u.username}')" class="text-gray-400 hover:text-blue-500 px-1"><i class="fas fa-edit"></i></button>
+                                <button onclick="deleteUser('${u.username}')" class="text-gray-400 hover:text-red-500 px-1"><i class="fas fa-trash"></i></button>
+                            ` : (isAdmin ? '<i class="fas fa-shield-alt text-gray-300 px-2"></i>' : '')}
+                        </div>
+                    </div>
+                `}).join('');
+            }
+
+            // 3. Render Task List (Filtered by Role/Team)
+            const container = document.getElementById('taskList');
+            const filter = document.getElementById('filter').value;
+            const role = currentUser.role;
+
+            let list = tasks.filter(t => {
+                // Status Filter
+                if(filter === 'Done' && t.status !== 'Done') return false;
+                if(filter === 'Active' && t.status === 'Done') return false;
+
+                // Permissions Filter
+                if (role === 'Admin' || role === 'Manager') {
+                    return true; // See all
+                } 
+                
+                if (role === 'Supervisor') {
+                    // See tasks assigned to MY team OR created by ME
+                    const assignee = users.find(u => u.username === t.assigneeUser);
+                    const isMyTeam = assignee && assignee.team === currentUser.team;
+                    const isMyTask = t.assigneeUser === currentUser.username;
+                    const isCreatedByMe = t.createdBy === currentUser.username;
+                    return isMyTeam || isMyTask || isCreatedByMe;
+                }
+
+                if (role === 'Staff') {
+                    // See ONLY my tasks
+                    return t.assigneeUser === currentUser.username;
+                }
+
+                return false;
+            });
+
+            if(list.length === 0) {
+                container.innerHTML = `<div class="text-center text-gray-400 py-10 opacity-50"><i class="fas fa-inbox text-4xl mb-2"></i><p>ไม่มีงาน</p></div>`;
+                return;
+            }
+
+            container.innerHTML = list.map(t => {
+                // Logic Permissions for Editing
+                const isCreator = String(t.createdBy) === String(currentUser.username);
+                const isAssignee = String(t.assigneeUser) === String(currentUser.username);
+                
+                let canEdit = false;
+                let canDelete = false;
+
+                if (role === 'Admin' || role === 'Manager') {
+                    canEdit = true;
+                    canDelete = true;
+                } else if (role === 'Supervisor') {
+                    // Supervisor can edit/delete tasks in their team
+                    const assignee = users.find(u => u.username === t.assigneeUser);
+                    if (assignee && assignee.team === currentUser.team) {
+                        canEdit = true;
+                        canDelete = true; // Supervisor can delete tasks of their team
+                    }
+                } else if (role === 'Staff') {
+                    // Staff can edit their own tasks only
+                    if (isAssignee) canEdit = true;
+                }
+
+                // Countdown
+                const isDone = t.status === 'Done';
+                let countdownHTML = '';
+                if (t.due && !isDone) {
+                    const due = new Date(t.due);
+                    due.setHours(23, 59, 59);
+                    const now = new Date();
+                    const diff = due - now;
+                    if (diff < 0) {
+                        const daysOver = Math.floor(Math.abs(diff) / (1000 * 60 * 60 * 24));
+                        countdownHTML = `<div class="text-red-600 font-bold text-lg mt-2 flex items-center gap-2"><i class="fas fa-exclamation-triangle"></i> เกิน ${daysOver} วัน</div>`;
+                    } else {
+                        const daysLeft = Math.floor(diff / (1000 * 60 * 60 * 24));
+                        if (daysLeft === 0) countdownHTML = `<div class="text-red-500 font-bold text-xl mt-2 urgent-blink flex items-center gap-2"><i class="far fa-clock"></i> ครบกำหนดวันนี้!</div>`;
+                        else countdownHTML = `<div class="text-red-500 font-bold text-xl mt-2 flex items-center gap-2"><i class="fas fa-hourglass-half"></i> เหลือ ${daysLeft} วัน</div>`;
+                    }
+                }
+
+                let borderC = isDone ? 'border-green-500' : (t.priority === 'High' ? 'border-red-500' : 'border-blue-500');
+                let bgC = isDone ? 'bg-gray-100 opacity-75' : 'bg-white';
+
+                return `
+                <div class="${bgC} border-l-4 ${borderC} p-4 rounded shadow-sm card-hover transition">
+                    <div class="flex justify-between items-start mb-2">
+                        <div class="flex-1">
+                            <div class="font-bold text-gray-800 flex items-center gap-2">
+                                ${t.assignee} 
+                                ${t.priority==='High'?'<span class="bg-red-100 text-red-600 text-[10px] px-1 rounded border border-red-200">ด่วน</span>':''}
+                            </div>
+                            <div class="text-sm text-gray-600 mt-1">${t.detail}</div>
+                            <div class="text-[10px] text-gray-400 mt-1 flex gap-2">
+                                <span><i class="far fa-clock"></i> ${t.due || '-'}</span>
+                                <span><i class="far fa-user"></i> ${t.createdBy || 'Unknown'}</span>
+                            </div>
+                            ${countdownHTML}
+                        </div>
+                        ${canDelete ? `<button onclick="delTask(${t.id})" class="text-gray-300 hover:text-red-500 transition px-1 ml-2"><i class="fas fa-trash"></i></button>` : ''}
+                    </div>
+                    
+                    <div class="border-t pt-3 flex flex-col gap-2">
+                         <div class="flex items-center gap-2">
+                             <span class="text-xs font-bold text-gray-500 w-16">สถานะ:</span>
+                             ${canEdit ? `
+                                <select onchange="updateStatus(${t.id}, this.value)" class="text-xs border rounded p-1.5 bg-white cursor-pointer hover:border-indigo-400 transition focus:outline-none font-medium text-gray-700 flex-1">
+                                    <option value="Todo" ${t.status==='Todo'?'selected':''}>⚪ รอเริ่ม</option>
+                                    <option value="Doing" ${t.status==='Doing'?'selected':''}>🔵 ทำอยู่</option>
+                                    <option value="Issue" ${t.status==='Issue'?'selected':''}>🟠 ติดปัญหา</option>
+                                    <option value="Done" ${t.status==='Done'?'selected':''}>🟢 เสร็จสิ้น</option>
+                                </select>
+                            ` : `<span class="text-xs bg-gray-200 px-2 py-1 rounded text-gray-500 font-bold flex-1">${t.status}</span>`}
+                         </div>
+                         <div class="flex flex-col gap-1 w-full">
+                            <span class="text-xs font-bold text-gray-500">บันทึกความคืบหน้า:</span>
+                            ${canEdit ? `
+                                <textarea onblur="updateNote(${t.id}, this.value)" placeholder="บันทึก..." rows="2" class="w-full text-xs border rounded p-2 bg-white focus:border-indigo-500 outline-none transition text-gray-600 resize-y">${t.note||''}</textarea>
+                            ` : `<div class="text-xs text-gray-500 italic p-2 bg-gray-50 rounded border border-gray-100 min-h-[40px] whitespace-pre-wrap">${t.note || '-'}</div>`}
+                         </div>
+                    </div>
+                </div>`;
+            }).join('');
+        }
+
+        function showLoader(show, msg) {
+            const el = document.getElementById('loader');
+            if(show) { document.getElementById('loaderMsg').innerText = msg; el.classList.remove('hidden'); } 
+            else { el.classList.add('hidden'); }
+        }
+    </script>
+</body>
+</html>
+
+
